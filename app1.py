@@ -2,7 +2,6 @@ import datetime
 import io
 import json
 import re
-from pathlib import Path
 
 import altair as alt
 import pandas as pd
@@ -10,9 +9,9 @@ import requests
 import streamlit as st
 
 # ==============================================================================
-# 0. 전역 상수 및 페이지 기본 설정
+# 0. 전역 상수 및 시간대 설정
 # ==============================================================================
-DEFAULT_CSV_NAME = "스마트폰_과의존위험군_20261205213254.csv"
+KST = datetime.timezone(datetime.timedelta(hours=9))
 CLEAN_COLUMNS = [
     "특성분류",
     "대상집단",
@@ -22,14 +21,18 @@ CLEAN_COLUMNS = [
     "잠재적위험군_비율",
     "일반사용자군_비율",
 ]
+INVALID_CSV_MSG = (
+    "이 파일에는 분석에 필요한 KOSIS 스마트폰 과의존위험군 데이터 구조가 없습니다. "
+    "올바른 파일을 업로드해 주세요."
+)
 
 
 def apply_custom_css() -> None:
-    """대시보드 UI(그라데이션 배너, 카드 박스, 위험도 배지)를 위한 커스텀 CSS를 적용한다."""
+    """대시보드 UI(배너, 카드 박스, 위험도 배지, 기관 카드 정렬, 사이드바 타이틀)를 위한 CSS를 적용한다."""
     st.markdown(
         """
         <style>
-        /* 전체 폰트 및 여백 정리 */
+        /* 전체 레이아웃 여백 조정 */
         .main .block-container {
             padding-top: 1.5rem;
             padding-bottom: 3rem;
@@ -46,16 +49,18 @@ def apply_custom_css() -> None:
         .hero-banner h2 {
             color: #ffffff;
             margin: 0 0 0.5rem 0;
-            font-size: 1.65rem;
+            font-size: 1.6rem;
             font-weight: 700;
+            word-break: keep-all;
         }
         .hero-banner p {
             color: #e2e8f0;
             margin: 0;
             font-size: 1rem;
-            line-height: 1.6;
+            line-height: 1.65;
+            word-break: keep-all;
         }
-        /* 둥근 모서리와 그림자가 적용된 카드형 박스 */
+        /* 둥근 모서리와 그림자가 적용된 일반 카드 박스 */
         .info-card {
             background-color: #ffffff;
             border: 1px solid #e2e8f0;
@@ -64,37 +69,94 @@ def apply_custom_css() -> None:
             box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
             margin-bottom: 1rem;
             height: 100%;
+            word-break: keep-all;
         }
         .info-card h4 {
             margin-top: 0;
             margin-bottom: 0.65rem;
             color: #1e293b;
-            font-size: 1.08rem;
+            font-size: 1.06rem;
             font-weight: 700;
         }
         .info-card p, .info-card li {
             color: #475569;
             font-size: 0.94rem;
-            line-height: 1.62;
+            line-height: 1.65;
         }
-        /* 사이드바 브랜드 카드 */
+        /* 탭 4 공공기관 카드: 동일 최소 높이 및 수평 정렬 유지 */
+        .org-card {
+            background-color: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 14px;
+            padding: 1.3rem 1.35rem;
+            box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+            margin-bottom: 0.75rem;
+            min-height: 225px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            word-break: keep-all;
+        }
+        .org-card h4 {
+            margin-top: 0;
+            margin-bottom: 0.6rem;
+            color: #1e293b;
+            font-size: 1.04rem;
+            font-weight: 700;
+            line-height: 1.4;
+        }
+        .org-card p {
+            color: #475569;
+            font-size: 0.92rem;
+            line-height: 1.6;
+            margin-bottom: 0.5rem;
+        }
+        /* 파일 업로드 대기/안내 카드 */
+        .upload-guide-card {
+            background: linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%);
+            border: 1.5px dashed #3b82f6;
+            border-radius: 14px;
+            padding: 1.5rem 1.7rem;
+            margin: 1rem 0 1.4rem 0;
+            color: #1e293b;
+            word-break: keep-all;
+        }
+        .upload-guide-card h4 {
+            margin: 0 0 0.45rem 0;
+            color: #1d4ed8;
+            font-size: 1.08rem;
+            font-weight: 700;
+        }
+        .upload-guide-card p {
+            margin: 0;
+            font-size: 0.95rem;
+            line-height: 1.6;
+            color: #334155;
+        }
+        /* 사이드바 브랜드 카드 및 타이틀 줄바꿈 방지 교정 */
         .sidebar-card {
             background: linear-gradient(145deg, #f8fafc 0%, #eef2ff 100%);
             border: 1px solid #cbd5e1;
             border-radius: 12px;
-            padding: 1rem 1.1rem;
+            padding: 0.95rem 0.85rem;
             margin-bottom: 1rem;
+            word-break: keep-all;
         }
         .sidebar-card h3 {
-            margin: 0 0 0.4rem 0;
-            font-size: 1.08rem;
+            margin: 0 0 0.45rem 0;
+            font-size: 0.95rem;
+            font-weight: 700;
+            letter-spacing: -0.025em;
+            line-height: 1.35;
             color: #1e3a8a;
+            word-break: keep-all;
         }
         .sidebar-card p {
             margin: 0.2rem 0;
-            font-size: 0.85rem;
+            font-size: 0.83rem;
             color: #334155;
             line-height: 1.45;
+            word-break: keep-all;
         }
         /* 위험도 단계별 컬러 배지 */
         .risk-badge {
@@ -118,15 +180,27 @@ def apply_custom_css() -> None:
             box-shadow: 0 2px 8px rgba(220, 38, 38, 0.3);
         }
         /* 데이터 연결 상태 배지 */
-        .status-pill {
+        .status-pill-ready {
             display: inline-block;
-            padding: 0.25rem 0.7rem;
+            padding: 0.3rem 0.72rem;
             border-radius: 8px;
             font-size: 0.82rem;
             font-weight: 600;
-            background-color: #dbeafe;
-            color: #1d4ed8;
+            background-color: #dcfce7;
+            color: #166534;
             margin-top: 0.35rem;
+            word-break: keep-all;
+        }
+        .status-pill-wait {
+            display: inline-block;
+            padding: 0.3rem 0.72rem;
+            border-radius: 8px;
+            font-size: 0.82rem;
+            font-weight: 600;
+            background-color: #fef3c7;
+            color: #92400e;
+            margin-top: 0.35rem;
+            word-break: keep-all;
         }
         /* 인사이트 하이라이트 박스 */
         .insight-box {
@@ -137,6 +211,7 @@ def apply_custom_css() -> None:
             margin-top: 0.8rem;
             color: #1e293b;
             line-height: 1.65;
+            word-break: keep-all;
         }
         /* 상담 요약 시트 카드 */
         .report-sheet {
@@ -145,6 +220,7 @@ def apply_custom_css() -> None:
             border-radius: 12px;
             padding: 1.5rem;
             box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
+            word-break: keep-all;
         }
         </style>
         """,
@@ -152,8 +228,21 @@ def apply_custom_css() -> None:
     )
 
 
+def render_upload_guide_card(title: str, description: str) -> None:
+    """파일 미업로드 시 안내 카드를 출력한다."""
+    st.markdown(
+        f"""
+        <div class="upload-guide-card">
+            <h4>📂 {title}</h4>
+            <p>{description}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 # ==============================================================================
-# 1. 데이터 로드 및 KOSIS 다중 헤더 전처리 함수
+# 1. CSV 업로드 파싱 및 KOSIS 다중 헤더 전처리 함수
 # ==============================================================================
 def read_csv_with_encodings(raw_bytes: bytes) -> tuple:
     """cp949, utf-8-sig, utf-8, euc-kr 순서로 CSV 바이트를 읽어 DataFrame(header=None)과 원문 텍스트를 반환한다."""
@@ -162,9 +251,9 @@ def read_csv_with_encodings(raw_bytes: bytes) -> tuple:
             text = raw_bytes.decode(enc)
             df_raw = pd.read_csv(io.StringIO(text), header=None)
             return df_raw, text
-        except UnicodeDecodeError:
+        except Exception:
             continue
-    raise ValueError("CSV 파일 인코딩을 해석할 수 없습니다. (cp949, utf-8-sig, utf-8, euc-kr 지원)")
+    raise ValueError(INVALID_CSV_MSG)
 
 
 def parse_kosis_multiheader_csv(df_raw: pd.DataFrame) -> pd.DataFrame:
@@ -173,18 +262,27 @@ def parse_kosis_multiheader_csv(df_raw: pd.DataFrame) -> pd.DataFrame:
     - 0행(3열~끝): 연도 (2016~2025)
     - 1행(3열~끝): 위험군구분 (과의존위험군, 일반사용자군)
     - 2행(3열~끝): 세부구분 (소계, 고위험군, 잠재적위험군)
-    - 2022년처럼 일반사용자군 열이 생략된 경우에도 고정 간격이 아닌 열별 동적 매핑으로 처리한다.
+    - 2022년 등 일반사용자군 열이 생략된 경우에도 고정 간격이 아닌 열별 동적 매핑으로 처리한다.
     """
     if df_raw.shape[0] < 4 or df_raw.shape[1] < 4:
-        raise ValueError("KOSIS 다중 헤더 양식(최소 4행 4열 이상)에 맞지 않는 CSV입니다.")
+        raise ValueError(INVALID_CSV_MSG)
 
-    # 다중 헤더의 병합 셀 공백을 대비해 0행과 1행의 3열 이후 구간을 좌측 값으로 보완
+    # KOSIS 3단 다중 헤더 핵심 키워드 검증
+    row1_text = " ".join(df_raw.iloc[1, 3:].dropna().astype(str).tolist())
+    row2_text = " ".join(df_raw.iloc[2, 3:].dropna().astype(str).tolist())
+    if "과의존위험군" not in row1_text or (
+        "소계" not in row2_text and "고위험" not in row2_text and "잠재적" not in row2_text
+    ):
+        raise ValueError(INVALID_CSV_MSG)
+
+    # 병합 셀 공백을 대비해 0행(연도)과 1행(구분)을 좌측 값으로 보완
     year_headers = df_raw.iloc[0, 3:].ffill()
     group_headers = df_raw.iloc[1, 3:].ffill()
     sub_headers = df_raw.iloc[2, 3:]
 
     # 각 열 인덱스 -> (연도, 표준 컬럼명) 동적 매핑 테이블 생성
     col_mapping = {}
+    has_overdep_col = False
     for col_idx in range(3, df_raw.shape[1]):
         year_raw = str(year_headers.loc[col_idx]) if pd.notna(year_headers.loc[col_idx]) else ""
         year_match = re.search(r"(20\d{2}|19\d{2})", year_raw)
@@ -204,13 +302,14 @@ def parse_kosis_multiheader_csv(df_raw: pd.DataFrame) -> pd.DataFrame:
                 metric_name = "잠재적위험군_비율"
             else:
                 metric_name = "과의존위험군_비율"
+                has_overdep_col = True
         else:
             continue
 
         col_mapping[col_idx] = (year_val, metric_name)
 
-    if not col_mapping:
-        raise ValueError("연도 및 위험군 헤더를 파싱할 수 없습니다.")
+    if not col_mapping or not has_overdep_col:
+        raise ValueError(INVALID_CSV_MSG)
 
     # 3행부터 끝까지 데이터 행 순회 및 대상집단 규칙 적용
     records = []
@@ -237,11 +336,10 @@ def parse_kosis_multiheader_csv(df_raw: pd.DataFrame) -> pd.DataFrame:
         else:
             target_group = col1
 
-        # 연도별로 수치 모으기
+        # 연도별로 수치 수집 ('-' 등 비수치 문자는 NaN 처리)
         yearly_bucket = {}
         for col_idx, (year_val, metric_name) in col_mapping.items():
             raw_val = row.iloc[col_idx]
-            # '-' 등 비수치 문자는 NaN 처리
             num_val = pd.to_numeric(raw_val, errors="coerce")
             yearly_bucket.setdefault(year_val, {})[metric_name] = num_val
 
@@ -251,11 +349,11 @@ def parse_kosis_multiheader_csv(df_raw: pd.DataFrame) -> pd.DataFrame:
             pot_risk = metrics.get("잠재적위험군_비율", float("nan"))
             normal_user = metrics.get("일반사용자군_비율", float("nan"))
 
-            # 과의존위험군 비율 자체가 결측('-')인 경우 해당 연도 행 제외
+            # 과의존위험군 비율 결측 행 제외
             if pd.isna(overdep):
                 continue
 
-            # 2022년 등 일반사용자군 열이 생략된 연도는 100.0 - 과의존위험군 소계로 자동 계산
+            # 2022년 등 일반사용자군 열이 생략된 연도는 '100.0 - 과의존위험군 소계'로 자동 계산
             if pd.isna(normal_user):
                 normal_user = round(100.0 - float(overdep), 1)
 
@@ -273,174 +371,15 @@ def parse_kosis_multiheader_csv(df_raw: pd.DataFrame) -> pd.DataFrame:
 
     clean_df = pd.DataFrame(records, columns=CLEAN_COLUMNS)
     if clean_df.empty:
-        raise ValueError("전처리 후 유효한 통계 행이 존재하지 않습니다.")
+        raise ValueError(INVALID_CSV_MSG)
     return clean_df
 
 
-def create_kosis_backup_data() -> tuple:
-    """
-    로컬 파일 및 업로드 파일이 없을 때 사용하는 2016~2025년 KOSIS 주요 통계 내장 백업 데이터를 생성한다.
-    (전체, 유아동, 청소년, 20대, 30대, 40대, 50대, 60대, 대학생, 중학생, 고등학생, 남성, 여성, 사무직, 학생 포함)
-    """
-    years = list(range(2016, 2026))
-    # (특성분류, 대상집단): [2016..2025 과의존위험군_비율], [2016..2025 고위험군_비율]
-    series_spec = {
-        ("전체", "전체"): (
-            [17.8, 18.6, 19.1, 20.0, 23.3, 24.2, 23.6, 23.1, 22.9, 22.7],
-            [2.5, 2.7, 2.7, 3.0, 3.8, 4.1, 4.0, 3.9, 3.8, 3.8],
-        ),
-        ("연령대별", "유아동(만3~9세)"): (
-            [17.9, 19.1, 20.7, 22.9, 27.3, 28.4, 26.7, 25.0, 24.8, 24.5],
-            [1.3, 1.5, 1.6, 1.9, 2.7, 3.0, 2.8, 2.5, 2.4, 2.4],
-        ),
-        ("연령대별", "청소년(만10~19세)"): (
-            [30.6, 30.3, 29.3, 30.2, 35.8, 37.0, 40.1, 40.1, 42.6, 43.0],
-            [3.5, 3.6, 3.6, 3.8, 4.8, 5.0, 5.5, 5.6, 5.8, 5.9],
-        ),
-        ("연령대별", "20대"): (
-            [22.3, 23.5, 24.6, 26.2, 29.5, 31.0, 32.1, 33.0, 33.8, 34.3],
-            [3.2, 3.5, 3.7, 4.0, 4.6, 4.9, 5.1, 5.3, 5.5, 5.6],
-        ),
-        ("연령대별", "30대"): (
-            [17.2, 18.1, 18.9, 19.8, 22.6, 23.5, 23.8, 24.2, 24.6, 24.9],
-            [2.2, 2.4, 2.5, 2.7, 3.2, 3.4, 3.5, 3.6, 3.7, 3.8],
-        ),
-        ("연령대별", "40대"): (
-            [13.4, 14.1, 14.9, 15.8, 18.4, 19.3, 19.1, 18.9, 19.0, 19.2],
-            [1.6, 1.7, 1.8, 2.0, 2.4, 2.6, 2.5, 2.5, 2.6, 2.6],
-        ),
-        ("연령대별", "50대"): (
-            [11.0, 11.8, 12.6, 13.7, 16.5, 17.5, 16.9, 16.4, 16.2, 16.0],
-            [1.2, 1.3, 1.5, 1.7, 2.1, 2.3, 2.2, 2.1, 2.1, 2.0],
-        ),
-        ("연령대별", "60대"): (
-            [11.7, 12.9, 14.2, 14.9, 16.8, 17.5, 15.3, 13.5, 12.8, 12.3],
-            [1.1, 1.3, 1.4, 1.6, 1.9, 2.1, 1.8, 1.6, 1.5, 1.4],
-        ),
-        ("학령별", "초등학생"): (
-            [24.1, 24.8, 25.2, 26.5, 31.8, 33.1, 34.9, 34.4, 36.2, 36.8],
-            [2.4, 2.5, 2.6, 2.9, 3.8, 4.1, 4.4, 4.3, 4.5, 4.6],
-        ),
-        ("학령별", "중학생"): (
-            [34.7, 34.3, 34.0, 34.7, 39.6, 41.2, 45.4, 45.8, 47.1, 47.6],
-            [4.1, 4.2, 4.3, 4.5, 5.4, 5.7, 6.2, 6.4, 6.6, 6.7],
-        ),
-        ("학령별", "고등학생"): (
-            [31.5, 30.8, 28.9, 29.4, 35.4, 36.2, 39.6, 39.8, 42.1, 42.5],
-            [3.6, 3.5, 3.4, 3.6, 4.7, 4.9, 5.4, 5.5, 5.8, 5.9],
-        ),
-        ("학령별", "대학생"): (
-            [22.5, 24.1, 25.4, 27.6, 31.2, 32.8, 33.9, 34.7, 35.8, 36.5],
-            [3.1, 3.4, 3.8, 4.2, 4.9, 5.3, 5.6, 5.8, 6.0, 6.2],
-        ),
-        ("성별", "남성"): (
-            [18.1, 18.9, 19.5, 20.5, 23.7, 24.6, 23.9, 23.4, 23.2, 23.0],
-            [2.7, 2.9, 3.0, 3.2, 4.0, 4.3, 4.1, 4.0, 3.9, 3.9],
-        ),
-        ("성별", "여성"): (
-            [17.5, 18.3, 18.7, 19.5, 22.9, 23.8, 23.3, 22.8, 22.6, 22.4],
-            [2.3, 2.5, 2.4, 2.8, 3.6, 3.9, 3.8, 3.7, 3.7, 3.7],
-        ),
-        ("직업별", "사무직"): (
-            [17.8, 18.5, 19.2, 20.4, 23.2, 24.1, 24.5, 24.8, 25.1, 25.4],
-            [2.4, 2.6, 2.7, 2.9, 3.4, 3.7, 3.8, 3.9, 4.0, 4.1],
-        ),
-        ("직업별", "학생"): (
-            [28.9, 28.8, 28.4, 29.5, 34.8, 36.1, 38.6, 38.9, 40.8, 41.3],
-            [3.4, 3.5, 3.5, 3.8, 4.7, 5.0, 5.4, 5.5, 5.7, 5.9],
-        ),
-        ("도시규모별", "대도시"): (
-            [18.4, 19.2, 19.7, 20.6, 23.8, 24.7, 24.1, 23.6, 23.4, 23.2],
-            [2.6, 2.8, 2.9, 3.2, 4.0, 4.3, 4.1, 4.0, 3.9, 3.9],
-        ),
-        ("도시규모별", "중소도시"): (
-            [17.6, 18.4, 18.9, 19.8, 23.1, 24.0, 23.4, 22.9, 22.7, 22.5],
-            [2.4, 2.6, 2.7, 2.9, 3.7, 4.0, 3.9, 3.8, 3.8, 3.7],
-        ),
-        ("도시규모별", "읍면지역"): (
-            [15.8, 16.6, 17.1, 18.0, 21.4, 22.2, 21.8, 21.3, 21.1, 20.9],
-            [2.0, 2.2, 2.3, 2.5, 3.2, 3.4, 3.3, 3.2, 3.2, 3.1],
-        ),
-    }
-
-    rows = []
-    for (category, group), (over_list, high_list) in series_spec.items():
-        for idx, yr in enumerate(years):
-            over_val = over_list[idx]
-            high_val = high_list[idx]
-            pot_val = round(over_val - high_val, 1)
-            norm_val = round(100.0 - over_val, 1)
-            rows.append(
-                {
-                    "특성분류": category,
-                    "대상집단": group,
-                    "연도": yr,
-                    "과의존위험군_비율": over_val,
-                    "고위험군_비율": high_val,
-                    "잠재적위험군_비율": pot_val,
-                    "일반사용자군_비율": norm_val,
-                }
-            )
-
-    backup_df = pd.DataFrame(rows, columns=CLEAN_COLUMNS)
-    # 원본 확인용 KOSIS 스타일 샘플 텍스트 생성
-    sample_raw_lines = [
-        "특성분류별(1),특성분류별(2),특성분류별(3),2016,2016,2016,2016,2022,2022,2022,2025,2025,2025,2025",
-        "특성분류별(1),특성분류별(2),특성분류별(3),과의존위험군,과의존위험군,과의존위험군,일반사용자군,과의존위험군,과의존위험군,과의존위험군,과의존위험군,과의존위험군,과의존위험군,일반사용자군",
-        "특성분류별(1),특성분류별(2),특성분류별(3),소계,고위험군,잠재적위험군,소계,소계,고위험군,잠재적위험군,소계,고위험군,잠재적위험군,소계",
-        "전체,전체,소계,17.8,2.5,15.3,82.2,23.6,4.0,19.6,22.7,3.8,18.9,77.3",
-        "연령대별,청소년(만10~19세),소계,30.6,3.5,27.1,69.4,40.1,5.5,34.6,43.0,5.9,37.1,57.0",
-        "연령대별,성인(만20~59세),20대,22.3,3.2,19.1,77.7,32.1,5.1,27.0,34.3,5.6,28.7,65.7",
-        "학령별,대학생,소계,22.5,3.1,19.4,77.5,33.9,5.6,28.3,36.5,6.2,30.3,63.5",
-    ]
-    return backup_df, "\n".join(sample_raw_lines)
-
-
-def find_local_kosis_csv() -> Path | None:
-    """현재 작업 디렉터리에서 '스마트폰_과의존위험군'으로 시작하는 CSV 파일을 탐색한다."""
-    exact_path = Path(DEFAULT_CSV_NAME)
-    if exact_path.is_file():
-        return exact_path
-    candidates = sorted(Path(".").glob("스마트폰_과의존위험군*.csv"))
-    return candidates[0] if candidates else None
-
-
-def resolve_data_source(uploaded_file) -> tuple:
-    """
-    데이터 로드 우선순위에 따라 데이터를 불러온다.
-    1순위: 사이드바 업로드 CSV
-    2순위: 현재 폴더 내 '스마트폰_과의존위험군*.csv' 자동 탐색
-    3순위: 내장 2016~2025년 KOSIS 백업 데이터프레임
-    """
-    # 1순위: 업로드 파일
-    if uploaded_file is not None:
-        try:
-            df_raw, raw_text = read_csv_with_encodings(uploaded_file.getvalue())
-            clean_df = parse_kosis_multiheader_csv(df_raw)
-            return clean_df, raw_text, f"업로드 파일 연결됨 ({uploaded_file.name})"
-        except Exception as err:
-            st.sidebar.error(f"업로드 파일 파싱 오류: {err}")
-
-    # 2순위: 로컬 폴더 자동 탐색
-    local_path = find_local_kosis_csv()
-    if local_path is not None:
-        try:
-            df_raw, raw_text = read_csv_with_encodings(local_path.read_bytes())
-            clean_df = parse_kosis_multiheader_csv(df_raw)
-            return clean_df, raw_text, f"로컬 CSV 자동 로드 ({local_path.name})"
-        except Exception as err:
-            st.sidebar.warning(f"로컬 파일 파싱 실패로 백업 데이터를 사용합니다: {err}")
-
-    # 3순위: 내장 백업 데이터
-    backup_df, backup_raw = create_kosis_backup_data()
-    return backup_df, backup_raw, "내장 KOSIS 공식 통계 백업 데이터 (2016~2025)"
-
-
 # ==============================================================================
-# 2. 사이드바 UI 구성 함수
+# 2. 사이드바 UI 구성 함수 (직접 업로드 전용)
 # ==============================================================================
 def render_sidebar() -> str:
-    """좌측 사이드바(브랜드 카드, 데이터 업로드 및 상태 배지, AI API 키 설정)를 렌더링한다."""
+    """좌측 사이드바(브랜드 카드, CSV 직접 업로드 위젯, 상태 배지, AI API 키 설정)를 렌더링한다."""
     with st.sidebar:
         st.markdown(
             """
@@ -449,7 +388,7 @@ def render_sidebar() -> str:
                 <p>공공데이터와 AI 기반 스마트폰·숏폼 이용 습관 진단 플랫폼</p>
                 <p style="margin-top:0.5rem; color:#475569;">
                     <strong>데이터 출처:</strong><br/>
-                    과학기술정보통신부·NIA 스마트폰 과의존 실태조사 (2016~2025)
+                    과학기술정보통신부·NIA 스마트폰 과의존 실태조사 (2016-2025)
                 </p>
             </div>
             """,
@@ -458,17 +397,40 @@ def render_sidebar() -> str:
 
         st.subheader("📂 데이터 설정")
         uploaded_file = st.file_uploader("KOSIS 원본 CSV 업로드", type=["csv"])
-        clean_df, raw_text, status_label = resolve_data_source(uploaded_file)
 
-        st.session_state.df = clean_df
-        st.session_state.raw_text = raw_text
-        st.session_state.data_status = status_label
+        if uploaded_file is None:
+            st.session_state.df = pd.DataFrame()
+            st.session_state.raw_text = ""
+            st.session_state.data_status = "CSV 파일 대기 중 (파일을 업로드해 주세요)"
+            st.session_state.uploaded_filename = None
+            st.session_state.diagnosis = None
+            st.markdown(
+                '<div class="status-pill-wait">⏳ CSV 파일 대기 중 (파일을 업로드해 주세요)</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            # 새 파일이 업로드된 경우 기존 진단 결과 초기화
+            if st.session_state.get("uploaded_filename") != uploaded_file.name:
+                st.session_state.diagnosis = None
+                st.session_state.uploaded_filename = uploaded_file.name
 
-        st.markdown(
-            f'<div class="status-pill">✅ {status_label}</div>',
-            unsafe_allow_html=True,
-        )
-        st.caption(f"정제된 통계 레코드: {len(clean_df):,}건")
+            try:
+                df_raw, raw_text = read_csv_with_encodings(uploaded_file.getvalue())
+                clean_df = parse_kosis_multiheader_csv(df_raw)
+                st.session_state.df = clean_df
+                st.session_state.raw_text = raw_text
+                st.session_state.data_status = f"업로드 완료 ({uploaded_file.name})"
+
+                st.markdown(
+                    f'<div class="status-pill-ready">✅ 업로드 완료 ({uploaded_file.name})</div>',
+                    unsafe_allow_html=True,
+                )
+                st.caption(f"정제된 통계 레코드: {len(clean_df):,}건")
+            except Exception:
+                st.session_state.df = pd.DataFrame()
+                st.session_state.raw_text = ""
+                st.session_state.data_status = "올바른 KOSIS CSV 파일이 필요합니다"
+                st.error(INVALID_CSV_MSG)
 
         st.divider()
         st.subheader("🤖 AI 정밀 진단 엔진 설정")
@@ -487,8 +449,102 @@ def render_sidebar() -> str:
 # ==============================================================================
 # 3. 탭 1: 서비스 소개 및 현황 함수
 # ==============================================================================
+def extract_group_metric(df: pd.DataFrame, keyword: str, exact: bool = True) -> dict | None:
+    """업로드된 DataFrame에서 특정 대상집단의 최신 연도 및 기준 연도 대비 증감 수치를 추출한다."""
+    if exact:
+        sub = df[df["대상집단"] == keyword]
+    else:
+        sub = df[df["대상집단"].astype(str).str.contains(keyword, na=False)]
+
+    if sub.empty:
+        return None
+
+    latest_yr = int(sub["연도"].max())
+    base_yr = 2016 if 2016 in sub["연도"].values else int(sub["연도"].min())
+
+    latest_row = sub[sub["연도"] == latest_yr].iloc[0]
+    base_row = sub[sub["연도"] == base_yr].iloc[0]
+
+    latest_val = float(latest_row["과의존위험군_비율"])
+    high_val = float(latest_row["고위험군_비율"])
+    diff = latest_val - float(base_row["과의존위험군_비율"])
+    return {
+        "latest_year": latest_yr,
+        "base_year": base_yr,
+        "value": latest_val,
+        "high_risk": high_val,
+        "delta": diff,
+    }
+
+
+def render_tab1_metrics(df: pd.DataFrame) -> None:
+    """파일 업로드 여부에 따라 탭 1의 핵심 지표 요약 영역을 렌더링한다."""
+    if df.empty:
+        st.subheader("📊 국가 스마트폰 과의존 실태조사 핵심 지표 요약")
+        render_upload_guide_card(
+            "국가 통계 핵심 지표 대기 중",
+            "좌측 사이드바에서 KOSIS 통계 CSV 파일을 업로드하면 국가 통계 핵심 지표가 자동으로 계산되어 표시됩니다.",
+        )
+        return
+
+    latest_year = int(df["연도"].max())
+    st.subheader(f"📊 {latest_year}년 국가 스마트폰 과의존 실태조사 핵심 지표 (자동 추출)")
+
+    m_total = extract_group_metric(df, "전체", exact=True)
+    m_univ = extract_group_metric(df, "대학생", exact=True)
+    m_20s = extract_group_metric(df, "20대", exact=True)
+    m_teen = extract_group_metric(df, "청소년", exact=False)
+    m_middle = extract_group_metric(df, "중학생", exact=True)
+
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        if m_total:
+            st.metric(
+                "전 국민 과의존 위험군",
+                f"{m_total['value']:.1f}%",
+                f"{m_total['delta']:+.1f}%p ({m_total['base_year']}년 대비)",
+            )
+        else:
+            st.metric("전 국민 과의존 위험군", "데이터 없음")
+
+    with c2:
+        if m_univ:
+            st.metric(
+                "대학생 과의존 위험군",
+                f"{m_univ['value']:.1f}%",
+                f"{m_univ['delta']:+.1f}%p (고위험군 {m_univ['high_risk']:.1f}%)",
+            )
+        else:
+            st.metric("대학생 과의존 위험군", "데이터 없음")
+
+    with c3:
+        if m_20s:
+            st.metric(
+                "20대 과의존 위험군",
+                f"{m_20s['value']:.1f}%",
+                f"{m_20s['delta']:+.1f}%p ({m_20s['base_year']}년 대비)",
+            )
+        else:
+            st.metric("20대 과의존 위험군", "데이터 없음")
+
+    with c4:
+        if m_teen:
+            extra_txt = (
+                f"중학생 {m_middle['value']:.1f}%"
+                if m_middle
+                else f"{m_teen['base_year']}년 대비"
+            )
+            st.metric(
+                "청소년 과의존 위험군",
+                f"{m_teen['value']:.1f}%",
+                f"{m_teen['delta']:+.1f}%p ({extra_txt})",
+            )
+        else:
+            st.metric("청소년 과의존 위험군", "데이터 없음")
+
+
 def render_tab_overview() -> None:
-    """탭 1: 서비스 소개, 국가 실태조사 핵심 지표, 작동 원리, 판정 기준, 30초 자가 체크를 출력한다."""
+    """탭 1: 서비스 소개, 핵심 지표 요약, 작동 원리, 판정 기준, 30초 팝콘 브레인 체크를 출력한다."""
     st.markdown(
         """
         <div class="hero-banner">
@@ -503,26 +559,25 @@ def render_tab_overview() -> None:
         unsafe_allow_html=True,
     )
 
-    # 2025년 국가 실태조사 핵심 지표 요약 (2016년 대비 증감폭 delta 표시)
-    st.subheader("📊 2025년 국가 스마트폰 과의존 실태조사 핵심 지표 (2016년 대비)")
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        st.metric("전 국민 과의존 위험군", "22.7%", "+4.9%p (2016년 대비)")
-    with c2:
-        st.metric("대학생 과의존 위험군", "36.5%", "+14.0%p (고위험군 6.2%)")
-    with c3:
-        st.metric("20대 과의존 위험군", "34.3%", "+12.0%p (성인 연령대 1위)")
-    with c4:
-        st.metric("청소년 과의존 위험군", "43.0%", "+12.4%p (중학생 47.6%)")
+    # 업로드 데이터 기반 핵심 지표 요약 (미업로드 시 안내 박스 출력)
+    df = st.session_state.get("df", pd.DataFrame())
+    render_tab1_metrics(df)
 
     st.markdown("---")
     st.subheader("🔍 왜 지금 '숏폼 과의존'에 주목해야 하는가?")
-    st.write(
-        "최근 짧은 세로형 영상(숏폼)의 폭발적 확산은 특히 대학생과 청년층의 일상 리듬을 크게 흔들고 있습니다. "
-        "잠자리에 들기 전 '딱 10분만 보자'고 켠 화면이 새벽까지 이어지는 **취침 전 수면 지연(베드타임 프로크래스티네이션)**은 "
-        "만성 수면 부족과 주간 피로를 유발합니다. 또한 15~60초마다 강한 시청각 자극이 교체되는 환경에 장시간 노출되면, "
-        "긴 글이나 강의처럼 보상이 늦게 찾아오는 과제에 집중하지 못하는 **주의집중력 단편화(팝콘 브레인 현상)**가 심화되어 "
-        "결국 학습 효율 저하와 일상 통제력 상실로 이어지게 됩니다."
+    # 괄호 뒤 별표(**)와 조사가 붙어 마크다운이 깨지는 현상을 방지하기 위해 HTML <strong> 태그 사용
+    st.markdown(
+        """
+        <p style="font-size:1rem; line-height:1.75; color:#1e293b; word-break:keep-all;">
+            최근 짧은 세로형 영상(숏폼)의 폭발적 확산은 특히 대학생과 청년층의 일상 리듬을 크게 흔들고 있습니다.
+            잠자리에 들기 전 '딱 10분만 보자'고 켠 화면이 새벽까지 이어지는
+            <strong>취침 전 수면 지연(베드타임 프로크래스티네이션)</strong>은 만성 수면 부족과 주간 피로를 유발합니다.
+            또한 15초에서 60초마다 강한 시청각 자극이 교체되는 환경에 장시간 노출되면,
+            긴 글이나 강의처럼 보상이 늦게 찾아오는 과제에 집중하지 못하는
+            <strong>주의집중력 단편화(팝콘 브레인 현상)</strong>가 심화되어 결국 학습 효율 저하와 일상 통제력 상실로 이어지게 됩니다.
+        </p>
+        """,
+        unsafe_allow_html=True,
     )
 
     # 숏폼 몰입을 유발하는 2가지 작동 원리 (2열 커스텀 디자인 카드)
@@ -602,8 +657,7 @@ def render_tab_overview() -> None:
         if st.checkbox(label, key=f"popcorn_check_{idx}"):
             checked_count += 1
 
-    progress_ratio = checked_count / len(signals)
-    st.progress(progress_ratio)
+    st.progress(checked_count / len(signals))
 
     if checked_count == 0:
         st.success("현재 체크된 피로 신호가 없습니다. 건강한 디지털 균형을 유지하고 계시네요!")
@@ -629,12 +683,16 @@ def render_tab_overview() -> None:
 # ==============================================================================
 def render_tab_statistics() -> None:
     """탭 2: KOSIS 국가 통계 데이터 탐색, 시각화(누적 막대, 10년 추이), 자동 인사이트를 출력한다."""
-    st.header("📈 국가 스마트폰 과의존 통계 데이터 분석 (2016~2025)")
+    st.header("📈 국가 스마트폰 과의존 통계 데이터 분석")
 
     df = st.session_state.get("df", pd.DataFrame())
     raw_text = st.session_state.get("raw_text", "")
     if df.empty:
-        st.warning("표시할 통계 데이터가 없습니다.")
+        render_upload_guide_card(
+            "KOSIS 통계 CSV 파일을 먼저 업로드해 주세요",
+            "좌측 사이드바의 [KOSIS 원본 CSV 업로드] 버튼을 통해 '스마트폰_과의존위험군' CSV 파일을 업로드하면 "
+            "다중 헤더 자동 정제, 연도·특성별 필터링, 10개년 추이 시각화가 즉시 활성화됩니다.",
+        )
         return
 
     # 원본 데이터 확인 expander
@@ -661,7 +719,11 @@ def render_tab_statistics() -> None:
     with f_col1:
         selected_cat = st.selectbox("특성분류 선택", available_cats, index=default_cat_idx)
     with f_col2:
-        selected_year = st.slider("기준 연도 선택", min_value=min_year, max_value=max_year, value=default_year)
+        if min_year == max_year:
+            selected_year = min_year
+            st.info(f"단일 연도 데이터({min_year}년)가 로드되었습니다.")
+        else:
+            selected_year = st.slider("기준 연도 선택", min_value=min_year, max_value=max_year, value=default_year)
 
     # 시각화 1: 선택 연도 집단별 세부 위험군 누적 가로 막대그래프
     st.subheader(f"1️⃣ {selected_year}년 [{selected_cat}] 세부 위험군 구성 비교")
@@ -670,7 +732,6 @@ def render_tab_statistics() -> None:
     if year_cat_df.empty:
         st.info(f"{selected_year}년 '{selected_cat}' 데이터가 존재하지 않습니다.")
     else:
-        # 동일 집단 중복 방지 및 총 과의존위험군 비율 기준 내림차순 정렬용 컬럼 유지
         year_cat_df = (
             year_cat_df.groupby("대상집단", as_index=False)[
                 ["과의존위험군_비율", "고위험군_비율", "잠재적위험군_비율", "일반사용자군_비율"]
@@ -714,8 +775,8 @@ def render_tab_statistics() -> None:
         )
         st.altair_chart(stacked_bar, use_container_width=True)
 
-    # 시각화 2: 2016~2025년 10개년 장기 추이 비교 다중 선그래프
-    st.subheader("2️⃣ 2016~2025년 10개년 과의존 위험군 장기 추이 비교")
+    # 시각화 2: 연도별 10개년 장기 추이 비교 다중 선그래프 (x축 가로 정렬 labelAngle=0)
+    st.subheader(f"2️⃣ {min_year}-{max_year}년 장기 과의존 위험군 추이 비교")
     all_groups = sorted(df["대상집단"].dropna().unique().tolist())
     preferred_defaults = ["전체", "20대", "대학생", "청소년(만10~19세)"]
     default_groups = [g for g in preferred_defaults if g in all_groups]
@@ -738,7 +799,7 @@ def render_tab_statistics() -> None:
             alt.Chart(trend_df)
             .mark_line(point=alt.OverlayMarkDef(size=65, filled=True), strokeWidth=2.6)
             .encode(
-                x=alt.X("연도:O", title="조사 연도"),
+                x=alt.X("연도:O", title="조사 연도", axis=alt.Axis(labelAngle=0)),
                 y=alt.Y("과의존위험군_비율:Q", title="과의존위험군 비율 (%)", scale=alt.Scale(zero=False)),
                 color=alt.Color("대상집단:N", title="대상집단"),
                 tooltip=[
@@ -760,9 +821,9 @@ def render_tab_statistics() -> None:
 def render_statistics_insight_card(
     df: pd.DataFrame, selected_cat: str, selected_year: int, selected_groups: list
 ) -> None:
-    """선택된 통계 데이터에서 최고 위험군 집단과 2016년 대비 최대 증가 집단을 자동 계산해 출력한다."""
+    """선택된 통계 데이터에서 최고 위험군 집단과 기준 연도 대비 최대 증가 집단을 자동 계산해 출력한다."""
     cat_year_df = df[(df["특성분류"] == selected_cat) & (df["연도"] == selected_year)]
-    top_text = "해당 연도/분류 데이터가 부족하여 산출할 수 없습니다."
+    top_text = "해당 연도 및 특성분류 데이터가 부족하여 최고 위험군을 산출할 수 없습니다."
     if not cat_year_df.empty:
         top_row = cat_year_df.sort_values("과의존위험군_비율", ascending=False).iloc[0]
         top_text = (
@@ -771,7 +832,6 @@ def render_statistics_insight_card(
             f"이 중 고위험군은 <strong>{top_row['고위험군_비율']:.1f}%</strong>입니다."
         )
 
-    # 2016년 대비 selected_year의 증가폭 계산 (선택된 분류 우선, 없으면 추이 선택 집단 기준)
     base_year = 2016 if 2016 in df["연도"].values else int(df["연도"].min())
     cat_df = df[df["특성분류"] == selected_cat]
     if cat_df.empty and selected_groups:
@@ -780,7 +840,7 @@ def render_statistics_insight_card(
     pivot_df = cat_df.pivot_table(
         index="대상집단", columns="연도", values="과의존위험군_비율", aggfunc="mean"
     )
-    inc_text = f"{base_year}년과 {selected_year}년을 모두 비교할 수 있는 집단이 없습니다."
+    inc_text = f"{base_year}년과 {selected_year}년을 동시에 비교할 수 있는 집단이 없습니다."
     if base_year in pivot_df.columns and selected_year in pivot_df.columns and base_year != selected_year:
         diff_series = (pivot_df[selected_year] - pivot_df[base_year]).dropna()
         if not diff_series.empty:
@@ -810,20 +870,10 @@ def render_statistics_insight_card(
 # 5. 탭 3: AI 도파민 진단 및 처방 함수
 # ==============================================================================
 def get_peer_latest_stats(df: pd.DataFrame, target_group: str) -> dict:
-    """선택된 비교 기준 집단의 2025년(또는 최신 연도) 실제 과의존 통계를 조회한다."""
-    fallback = {
-        "연도": 2025,
-        "과의존위험군_비율": 36.5,
-        "고위험군_비율": 6.2,
-        "잠재적위험군_비율": 30.3,
-        "일반사용자군_비율": 63.5,
-    }
-    if df.empty:
-        return fallback
-
+    """업로드된 데이터에서 선택된 비교 기준 집단의 최신 연도(우선 2025년) 과의존 통계를 조회한다."""
     sub = df[df["대상집단"] == target_group]
     if sub.empty:
-        return fallback
+        sub = df
 
     target_yr = 2025 if 2025 in sub["연도"].values else int(sub["연도"].max())
     row = sub[sub["연도"] == target_yr].iloc[0]
@@ -836,11 +886,22 @@ def get_peer_latest_stats(df: pd.DataFrame, target_group: str) -> dict:
     }
 
 
+def extract_json_text(raw_text: str) -> str:
+    """AI 응답 텍스트에 마크다운 코드 블록이 포함된 경우 순수 JSON 본문만 추출한다."""
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
+
+
 def generate_builtin_diagnosis(
     target_group: str,
     watch_hours: float,
     situations: list,
     q_scores: tuple,
+    user_concern: str,
+    peer_stats: dict,
 ) -> dict:
     """API 키 미입력 또는 호출 오류 시 정교한 내장 진단 엔진으로 2트랙 분석 및 3일 처방전을 생성한다."""
     q1_s, q2_s, q3_s = q_scores
@@ -866,7 +927,8 @@ def generate_builtin_diagnosis(
     sleep_flag = "취침 직전 침대에서" in situations
     procrastinate_flag = "공부·과제 시작 전 미루기용" in situations
     habit_parts = [
-        f"하루 평균 {watch_hours:.1f}시간의 숏폼 노출은 뇌의 보상 회로를 반복 자극하여 기본 도파민 기준선을 낮출 수 있습니다."
+        f"하루 평균 {watch_hours:.1f}시간의 숏폼 노출은 뇌의 보상 회로를 반복 자극하여 기본 도파민 기준선을 낮출 수 있습니다.",
+        f"참고로 {peer_stats['연도']}년 기준 '{target_group}' 집단의 과의존 위험군 비율은 {peer_stats['과의존위험군_비율']:.1f}%에 달합니다.",
     ]
     if q1_s >= 3:
         habit_parts.append("특히 목표 시간을 넘겨서까지 시청을 지속하는 조절 실패 경향이 뚜렷하게 관찰됩니다.")
@@ -874,8 +936,8 @@ def generate_builtin_diagnosis(
         habit_parts.append("취침 직전 침대에서의 시청은 수면 지연과 멜라토닌 분비 억제를 초래해 다음 날의 실행 통제력을 더욱 약화시킵니다.")
     if procrastinate_flag:
         habit_parts.append("과제나 업무 시작 전 회피 수단으로 숏폼을 사용할 경우, 고난도 집중 과제에 대한 뇌의 내성이 빠르게 감소합니다.")
-    if not sleep_flag and not procrastinate_flag and total_score < 40:
-        habit_parts.append("현재까지는 두뇌 보상 피로도가 과도하게 누적되지 않고 비교적 안정적인 조절력을 유지하고 있습니다.")
+    if user_concern.strip():
+        habit_parts.append("작성하신 고민에서도 볼 수 있듯 반복되는 야간·회피 시청 패턴을 끊기 위한 즉각적인 리듬 재조정이 필요합니다.")
 
     # 트랙 2: 시청 환경 및 알고리즘 노출 분석
     env_parts = [
@@ -932,34 +994,52 @@ def call_ai_diagnosis_api(
     situations: list,
     q_labels: tuple,
     q_scores: tuple,
+    user_concern: str,
+    peer_stats: dict,
 ) -> tuple:
-    """API 키가 제공되면 OpenAI 또는 Gemini API를 호출하고, 미입력 또는 오류 시 내장 정밀 진단 엔진으로 대체한다."""
-    builtin = generate_builtin_diagnosis(target_group, watch_hours, situations, q_scores)
+    """
+    API 키가 있으면 사용자 고민과 공공데이터 수치를 포함한 프롬프트로 OpenAI 또는 Gemini(gemini-2.5-flash)를 호출하고,
+    미입력 또는 호출 오류 시 내장 정밀 진단 엔진으로 대체한다.
+    """
+    builtin = generate_builtin_diagnosis(
+        target_group, watch_hours, situations, q_scores, user_concern, peer_stats
+    )
     if not api_key or not api_key.strip():
         return builtin, None
 
     clean_key = api_key.strip()
     situation_text = ", ".join(situations) if situations else "특정 상황 없음"
+    concern_text = user_concern.strip() if user_concern.strip() else "별도 입력 없음"
+
     prompt = (
-        "당신은 디지털 웰빙 및 행동 습관 개선 코치입니다. (주의: 특정 대학 학과명이나 전공 명칭은 절대 언급하지 마세요.)\n"
-        "아래 사용자의 숏폼 이용 자가진단 데이터를 바탕으로 JSON 형식의 정밀 진단과 3일 디톡스 처방을 작성하세요.\n"
+        "당신은 디지털 웰빙 및 행동 습관 개선 전문 코치입니다. "
+        "(주의: 특정 대학 학과명이나 전공 명칭은 절대 언급하지 말고 전문적인 디지털 웰빙 서비스 톤앤매너로 작성하세요.)\n"
+        "아래 사용자의 숏폼 자가진단 정보, 직접 작성한 이용 고민, 그리고 국가 실태조사 공공데이터 수치를 종합해 "
+        "개인화된 원인 분석과 맞춤형 3일 디지털 디톡스 처방전을 JSON으로 작성하세요.\n\n"
+        "[사용자 자가진단 및 고민]\n"
         f"- 비교 기준 집단: {target_group}\n"
         f"- 일평균 숏폼 시청 시간: {watch_hours}시간\n"
         f"- 주 시청 상황: {situation_text}\n"
         f"- 조절실패(목표 시간 초과 시청): {q_labels[0]}\n"
         f"- 현저성(타 활동 중 지속적 떠올림): {q_labels[1]}\n"
         f"- 문제적 결과(수면·집중 저하): {q_labels[2]}\n"
-        f"- 기본 산출 참고 점수: {builtin['total_score']}점 ({builtin['risk_level']})\n\n"
+        f"- 사용자 구체적 고민: {concern_text}\n\n"
+        "[선택 집단 국가 통계 데이터]\n"
+        f"- 기준 연도: {peer_stats['연도']}년\n"
+        f"- {target_group} 과의존 위험군 비율: {peer_stats['과의존위험군_비율']:.1f}% "
+        f"(고위험군 {peer_stats['고위험군_비율']:.1f}%, 잠재적위험군 {peer_stats['잠재적위험군_비율']:.1f}%, "
+        f"일반사용자군 {peer_stats['일반사용자군_비율']:.1f}%)\n"
+        f"- 참고 산출 점수: {builtin['total_score']}점 ({builtin['risk_level']})\n\n"
         "반드시 아래 JSON 스키마로만 응답하세요:\n"
         "{\n"
         '  "total_score": 0~100 정수,\n'
         '  "risk_level": "안정 단계" 또는 "잠재적 위험 단계" 또는 "고위험 주의 단계",\n'
-        '  "habit_analysis": "이용 습관 및 두뇌 피로도 분석 (보상 예측 오류·도파민 기준선·수면 지연 등 포함, 3문장)",\n'
-        '  "env_analysis": "시청 환경 및 알고리즘 노출 분석 (간헐적 강화·종결 단서 제거 등 포함, 3문장)",\n'
+        '  "habit_analysis": "사용자의 고민과 또래 공공데이터 수치를 인용한 이용 습관 및 두뇌 피로도 분석 (3~4문장)",\n'
+        '  "env_analysis": "사용자 시청 상황과 고민에 맞춘 시청 환경 및 알고리즘 노출 분석 (3~4문장)",\n'
         '  "prescription": [\n'
-        '    {"일차": "1일차: ...", "핵심 목표": "...", "실천 가이드": "..."},\n'
-        '    {"일차": "2일차: ...", "핵심 목표": "...", "실천 가이드": "..."},\n'
-        '    {"일차": "3일차: ...", "핵심 목표": "...", "실천 가이드": "..."}\n'
+        '    {"일차": "1일차: ...", "핵심 목표": "...", "실천 가이드": "사용자 고민을 해결할 구체적 행동"},\n'
+        '    {"일차": "2일차: ...", "핵심 목표": "...", "실천 가이드": "사용자 고민을 해결할 구체적 행동"},\n'
+        '    {"일차": "3일차: ...", "핵심 목표": "...", "실천 가이드": "사용자 고민을 해결할 구체적 행동"}\n'
         "  ]\n"
         "}"
     )
@@ -968,13 +1048,13 @@ def call_ai_diagnosis_api(
         if clean_key.startswith("AIza"):
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"gemini-2.0-flash:generateContent?key={clean_key}"
+                f"gemini-2.5-flash:generateContent?key={clean_key}"
             )
             payload = {
                 "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {"responseMimeType": "application/json"},
             }
-            resp = requests.post(url, json=payload, timeout=18)
+            resp = requests.post(url, json=payload, timeout=25)
             resp.raise_for_status()
             content = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
         else:
@@ -989,11 +1069,11 @@ def call_ai_diagnosis_api(
                 "response_format": {"type": "json_object"},
                 "temperature": 0.4,
             }
-            resp = requests.post(url, headers=headers, json=payload, timeout=18)
+            resp = requests.post(url, headers=headers, json=payload, timeout=25)
             resp.raise_for_status()
             content = resp.json()["choices"][0]["message"]["content"]
 
-        parsed = json.loads(content)
+        parsed = json.loads(extract_json_text(content))
         required = ["total_score", "risk_level", "habit_analysis", "env_analysis", "prescription"]
         if not all(k in parsed for k in required):
             raise ValueError("AI 응답 필드가 누락되었습니다.")
@@ -1009,7 +1089,7 @@ def call_ai_diagnosis_api(
 
         parsed["total_score"] = score
         parsed["badge_class"] = badge_class
-        parsed["source"] = "AI 맞춤형 정밀 분석 (API)"
+        parsed["source"] = "AI 맞춤형 정밀 분석 (생성형 AI)"
         return parsed, None
     except Exception as err:
         return builtin, f"AI API 호출 중 오류가 발생하여 내장 정밀 진단 엔진으로 결과를 생성했습니다. ({err})"
@@ -1017,14 +1097,16 @@ def call_ai_diagnosis_api(
 
 def format_diagnosis_txt(diag: dict) -> str:
     """진단 결과 및 3일 미디어 다이어트 처방전을 .txt 파일 다운로드용 문자열로 포맷한다."""
+    concern_str = diag["user_concern"].strip() if diag.get("user_concern", "").strip() else "입력 없음"
     lines = [
         "==========================================================",
         "디지털 도파민 밸런스 연구소 - AI 도파민 진단 및 처방전",
         "==========================================================",
-        f"진단 일시: {diag['diagnosed_at']}",
-        f"비교 기준 집단: {diag['target_group']} (공공데이터 기준 과의존 위험군 {diag['peer_stats']['과의존위험군_비율']:.1f}%)",
+        f"진단 일시 (KST): {diag['diagnosed_at']}",
+        f"비교 기준 집단: {diag['target_group']} ({diag['peer_stats']['연도']}년 기준 과의존 위험군 {diag['peer_stats']['과의존위험군_비율']:.1f}%)",
         f"일평균 숏폼 시청 시간: {diag['watch_hours']:.1f}시간 (연간 {diag['annual_hours']:,.0f}시간 / 약 {diag['annual_days']:.1f}일)",
         f"주 시청 상황: {', '.join(diag['situations']) if diag['situations'] else '선택 없음'}",
+        f"사용자 이용 고민: {concern_str}",
         "",
         "[자가 평가 결과]",
         f"- 조절실패: {diag['q_labels'][0]}",
@@ -1051,17 +1133,24 @@ def format_diagnosis_txt(diag: dict) -> str:
 def render_tab_diagnosis(api_key: str) -> None:
     """탭 3: 자가진단 입력, 기회비용 환산기, 2트랙 원인 분석, 공공데이터 비교 차트 및 처방 다운로드를 출력한다."""
     st.header("🩺 AI 도파민 진단 및 맞춤 처방")
-    st.write("나의 실제 숏폼 시청 습관과 과의존 3대 핵심 요인을 점검해 보세요.")
 
     df = st.session_state.get("df", pd.DataFrame())
+    if df.empty:
+        render_upload_guide_card(
+            "KOSIS 통계 CSV 파일을 먼저 업로드해 주세요",
+            "좌측 사이드바에서 KOSIS 통계 CSV 파일을 업로드하시면 또래 집단 국가통계 비교 기반의 "
+            "AI 도파민 진단, 기회비용 환산기 및 맞춤형 3일 처방전 기능이 활성화됩니다.",
+        )
+        return
+
+    st.write("나의 실제 숏폼 시청 습관, 과의존 3대 핵심 요인, 그리고 현재 고민을 입력해 보세요.")
+
     preferred_targets = ["대학생", "20대", "청소년(만10~19세)", "30대", "40대", "50대", "사무직"]
-    available_targets = df["대상집단"].unique().tolist() if not df.empty else []
+    available_targets = df["대상집단"].unique().tolist()
     target_options = [t for t in preferred_targets if t in available_targets]
     for extra in available_targets:
         if extra not in target_options:
             target_options.append(extra)
-    if not target_options:
-        target_options = preferred_targets
 
     # 2열 카드 레이아웃 자가진단 입력 영역
     in_col1, in_col2 = st.columns(2)
@@ -1104,10 +1193,17 @@ def render_tab_diagnosis(api_key: str) -> None:
             horizontal=True,
         )
 
+    user_concern = st.text_area(
+        "5. 현재 가장 고치고 싶은 스마트폰·숏폼 이용 고민을 적어주세요 (선택)",
+        placeholder="예: 시험 기간인데도 새벽 2시까지 침대에서 릴스를 보다가 다음 날 수업에 지각하는 일이 반복돼요.",
+    )
+
     if st.button("🚀 AI 정밀 진단 및 맞춤 처방 받기", type="primary", use_container_width=True):
         q_labels = (q1, q2, q3)
         q_scores = (score_map[q1], score_map[q2], score_map[q3])
-        with st.spinner("국가 통계 비교 및 정밀 진단 리포트를 생성하고 있습니다..."):
+        peer_stats = get_peer_latest_stats(df, target_group)
+
+        with st.spinner("국가 통계 비교 및 개인 맞춤형 정밀 진단 리포트를 생성하고 있습니다..."):
             diag_result, api_notice = call_ai_diagnosis_api(
                 api_key=api_key,
                 target_group=target_group,
@@ -1115,23 +1211,25 @@ def render_tab_diagnosis(api_key: str) -> None:
                 situations=situations,
                 q_labels=q_labels,
                 q_scores=q_scores,
+                user_concern=user_concern,
+                peer_stats=peer_stats,
             )
 
-        peer_stats = get_peer_latest_stats(df, target_group)
         annual_hours = round(watch_hours * 365.0, 1)
         annual_days = round(annual_hours / 24.0, 1)
         book_count = int(round(annual_hours / 6.0))
 
-        # 탭 4와 실시간 연동을 위해 session_state.diagnosis에 저장
+        # 한국 표준시(KST)로 진단 일시 기록 및 탭 4 연동을 위해 session_state.diagnosis에 저장
         st.session_state.diagnosis = {
             **diag_result,
             "api_notice": api_notice,
-            "diagnosed_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "diagnosed_at": datetime.datetime.now(KST).strftime("%Y-%m-%d %H:%M (KST)"),
             "target_group": target_group,
             "watch_hours": watch_hours,
             "situations": situations,
             "q_labels": q_labels,
             "q_scores": q_scores,
+            "user_concern": user_concern,
             "annual_hours": annual_hours,
             "annual_days": annual_days,
             "book_count": book_count,
@@ -1173,7 +1271,7 @@ def render_tab_diagnosis(api_key: str) -> None:
             delta_color="off",
         )
 
-    # (2) 종합 위험도 점수, 컬러 배지, 게이지 바
+    # (2) 종합 위험도 점수, 컬러 배지, 게이지 바 (물결표 취소선 방지를 위해 하이픈 '-' 사용)
     st.subheader("📊 종합 도파민 과의존 위험도 평가")
     score_col1, score_col2 = st.columns([1, 2])
     with score_col1:
@@ -1186,7 +1284,7 @@ def render_tab_diagnosis(api_key: str) -> None:
     with score_col2:
         st.write("**위험도 게이지**")
         st.progress(min(max(diag["total_score"] / 100.0, 0.0), 1.0))
-        st.caption("0~39점: 안정 단계 | 40~69점: 잠재적 위험 단계 | 70~100점: 고위험 주의 단계")
+        st.caption("0-39점: 안정 단계 | 40-69점: 잠재적 위험 단계 | 70-100점: 고위험 주의 단계")
 
     # (3) 2트랙 정밀 원인 분석 카드 & 3일 단계별 디지털 디톡스 실천 처방전
     st.subheader("🔬 2트랙 정밀 원인 분석")
@@ -1215,7 +1313,7 @@ def render_tab_diagnosis(api_key: str) -> None:
     st.subheader("💊 맞춤형 3일 단계별 디지털 디톡스 실천 처방전")
     st.table(pd.DataFrame(diag["prescription"]))
 
-    # (4) 공공데이터 비교 시각화 및 진단 처방전 .txt 다운로드 버튼
+    # (4) 공공데이터 비교 시각화 (x축 가로 라벨, 막대 두께 55, 상단 수치 텍스트 레이어 추가)
     st.subheader(f"📉 [{diag['target_group']}] 집단 내 위험군 분포 현황 ({diag['peer_stats']['연도']}년 기준)")
     dist_df = pd.DataFrame(
         [
@@ -1224,25 +1322,33 @@ def render_tab_diagnosis(api_key: str) -> None:
             {"구분": "고위험군", "비율": diag["peer_stats"]["고위험군_비율"]},
         ]
     )
-    dist_chart = (
-        alt.Chart(dist_df)
-        .mark_bar(size=65, cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
-        .encode(
-            x=alt.X("구분:N", sort=["일반사용자군", "잠재적위험군", "고위험군"], title="위험군 분류"),
-            y=alt.Y("비율:Q", title="비율 (%)"),
-            color=alt.Color(
-                "구분:N",
-                legend=None,
-                scale=alt.Scale(
-                    domain=["일반사용자군", "잠재적위험군", "고위험군"],
-                    range=["#16a34a", "#f59e0b", "#dc2626"],
-                ),
-            ),
-            tooltip=["구분", alt.Tooltip("비율:Q", title="비율(%)", format=".1f")],
-        )
-        .properties(height=280)
+    dist_df["라벨"] = dist_df["비율"].apply(lambda v: f"{v:.1f}%")
+
+    base_dist = alt.Chart(dist_df).encode(
+        x=alt.X(
+            "구분:N",
+            sort=["일반사용자군", "잠재적위험군", "고위험군"],
+            title="위험군 분류",
+            axis=alt.Axis(labelAngle=0),
+        ),
+        y=alt.Y("비율:Q", title="비율 (%)", scale=alt.Scale(domain=[0, 105])),
     )
-    st.altair_chart(dist_chart, use_container_width=True)
+    dist_bars = base_dist.mark_bar(size=55, cornerRadiusTopLeft=5, cornerRadiusTopRight=5).encode(
+        color=alt.Color(
+            "구분:N",
+            legend=None,
+            scale=alt.Scale(
+                domain=["일반사용자군", "잠재적위험군", "고위험군"],
+                range=["#16a34a", "#f59e0b", "#dc2626"],
+            ),
+        ),
+        tooltip=["구분", alt.Tooltip("비율:Q", title="비율(%)", format=".1f")],
+    )
+    dist_labels = base_dist.mark_text(
+        dy=-8, fontSize=13, fontWeight="bold", color="#1e293b"
+    ).encode(text="라벨:N")
+
+    st.altair_chart((dist_bars + dist_labels).properties(height=300), use_container_width=True)
 
     txt_content = format_diagnosis_txt(diag)
     st.download_button(
@@ -1261,7 +1367,7 @@ def build_ics_calendar(start_date: datetime.date, start_time: datetime.time, dur
     """스마트폰·PC 캘린더에 등록 가능한 표준 iCalendar(.ics) 반복 일정 문자열을 생성한다."""
     dt_start = datetime.datetime.combine(start_date, start_time)
     dt_end = dt_start + datetime.timedelta(minutes=30)
-    now_utc = datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     uid = f"dopamine-detox-{start_date.strftime('%Y%m%d')}-{start_time.strftime('%H%M')}@dopaminelab.kr"
 
     lines = [
@@ -1299,7 +1405,8 @@ def build_ics_calendar(start_date: datetime.date, start_time: datetime.time, dur
 
 
 def build_counseling_summary_sheet(diag: dict) -> str:
-    """대학 학생상담센터·스마트쉼센터 제출용 초진 상담 요약 시트 텍스트를 생성한다."""
+    """대학 학생상담센터·스마트쉼센터 제출용 초진 상담 요약 시트 텍스트를 생성한다 (KST 기준)."""
+    concern_str = diag["user_concern"].strip() if diag.get("user_concern", "").strip() else "별도 입력 없음"
     return "\n".join(
         [
             "==========================================================",
@@ -1307,15 +1414,16 @@ def build_counseling_summary_sheet(diag: dict) -> str:
             "발행: 디지털 도파민 밸런스 연구소",
             "==========================================================",
             f"1. 작성 일시: {diag['diagnosed_at']}",
-            f"2. 비교 기준 집단: {diag['target_group']} (국가통계 위험군 비율 {diag['peer_stats']['과의존위험군_비율']:.1f}%)",
+            f"2. 비교 기준 집단: {diag['target_group']} ({diag['peer_stats']['연도']}년 국가통계 위험군 비율 {diag['peer_stats']['과의존위험군_비율']:.1f}%)",
             f"3. 일평균 숏폼 시청량: {diag['watch_hours']:.1f}시간 (연 환산 {diag['annual_hours']:,.0f}시간)",
             f"4. 주요 시청 상황: {', '.join(diag['situations']) if diag['situations'] else '해당 없음'}",
-            "5. 과의존 핵심 3요인 응답:",
+            f"5. 내담자 호소 고민: {concern_str}",
+            "6. 과의존 핵심 3요인 응답:",
             f"   - 조절실패: {diag['q_labels'][0]}",
             f"   - 현저성: {diag['q_labels'][1]}",
             f"   - 문제적 결과: {diag['q_labels'][2]}",
-            f"6. 종합 위험도 점수 및 등급: {diag['total_score']}점 / 100점 ({diag['risk_level']})",
-            "7. 주요 호소 및 행동 분석 요약:",
+            f"7. 종합 위험도 점수 및 등급: {diag['total_score']}점 / 100점 ({diag['risk_level']})",
+            "8. 주요 호소 및 행동 분석 요약:",
             f"   - [습관/피로] {diag['habit_analysis']}",
             f"   - [환경/알고리즘] {diag['env_analysis']}",
             "==========================================================",
@@ -1394,7 +1502,7 @@ def render_tab_solutions() -> None:
                     5분 이내에 즉시 전환할 수 있는 안전하고 건강한 저자극 활동 목록을 미리 정해두어야 합니다.
                 </p>
                 <ul>
-                    <li>5~10분 가벼운 야외 산책 및 목·어깨 이완 스트레칭</li>
+                    <li>5-10분 가벼운 야외 산책 및 목·어깨 이완 스트레칭</li>
                     <li>스마트폰 대신 손에 잡히는 종이책이나 메모지·펜 가까이 두기</li>
                     <li>4초 들이마시고 6초 내쉬는 복식 호흡 명상으로 교감신경 안정화</li>
                 </ul>
@@ -1410,7 +1518,7 @@ def render_tab_solutions() -> None:
 
     ics_c1, ics_c2, ics_c3 = st.columns(3)
     with ics_c1:
-        detox_start = st.date_input("디톡스 시작 날짜", value=datetime.date.today())
+        detox_start = st.date_input("디톡스 시작 날짜", value=datetime.datetime.now(KST).date())
     with ics_c2:
         detox_time = st.time_input("매일 밤 숏폼 로그아웃 시작 시각", value=datetime.time(23, 0))
     with ics_c3:
@@ -1425,18 +1533,21 @@ def render_tab_solutions() -> None:
         use_container_width=True,
     )
 
-    # 섹션 3: [실제 공공기관 연계] 국가 공인 전문 상담 및 치유 기관 다이렉트 연결
+    # 섹션 3: [실제 공공기관 연계] 국가 공인 전문 상담 및 치유 기관 다이렉트 연결 (동일 높이 카드 정렬)
     st.markdown("---")
     st.subheader("3️⃣ [실제 공공기관 연계] 국가 공인 전문 상담 및 치유 기관")
     org1, org2, org3 = st.columns(3)
     with org1:
         st.markdown(
             """
-            <div class="info-card">
-                <h4>🏛️ NIA 스마트쉼센터</h4>
-                <p>
-                    과학기술정보통신부 산하 한국지능정보사회진흥원(NIA)이 운영하는 전국 18개 스마트폰 과의존 전문 무료 상담·가정방문 상담 기관입니다.
-                </p>
+            <div class="org-card">
+                <div>
+                    <h4>🏛️ NIA 스마트쉼센터</h4>
+                    <p>
+                        과학기술정보통신부 산하 한국지능정보사회진흥원(NIA)이 운영하는
+                        전국 18개 스마트폰 과의존 전문 무료 상담·가정방문 상담 기관입니다.
+                    </p>
+                </div>
                 <p><strong>대표 상담전화:</strong> 1599-0075</p>
             </div>
             """,
@@ -1447,26 +1558,32 @@ def render_tab_solutions() -> None:
     with org2:
         st.markdown(
             """
-            <div class="info-card">
-                <h4>💬 청소년·청년 사이버상담센터</h4>
-                <p>
-                    한국청소년상담복지개발원에서 운영하는 24시간 실시간 온라인 채팅 및 무료 전화 상담 창구입니다.
-                </p>
+            <div class="org-card">
+                <div>
+                    <h4>💬 청소년·청년 상담채널 (청소년상담1388)</h4>
+                    <p>
+                        한국청소년상담복지개발원에서 운영하는 24시간 실시간 온라인 채팅·문자 및
+                        무료 전화 상담 통합 포털입니다.
+                    </p>
+                </div>
                 <p><strong>상담전화:</strong> 국번없이 1388</p>
             </div>
             """,
             unsafe_allow_html=True,
         )
-        st.link_button("🔗 사이버상담센터(1388) 바로가기", "https://www.cyber1388.kr", use_container_width=True)
+        st.link_button("🔗 청소년상담1388 공식 포털 이동", "https://www.1388.go.kr", use_container_width=True)
 
     with org3:
         st.markdown(
             """
-            <div class="info-card">
-                <h4>🏥 국가정신건강정보포털</h4>
-                <p>
-                    국립정신건강센터가 제공하는 수면 장애·불안·스트레스 자가검진 정보 및 위기 상담 지원 포털입니다.
-                </p>
+            <div class="org-card">
+                <div>
+                    <h4>🏥 국가정신건강정보포털</h4>
+                    <p>
+                        국립정신건강센터가 제공하는 수면 장애·불안·스트레스 자가검진 정보 및
+                        위기 상담 지원 공식 포털입니다.
+                    </p>
+                </div>
                 <p><strong>정신건강 위기상담:</strong> 1577-0199</p>
             </div>
             """,
@@ -1481,17 +1598,24 @@ def render_tab_solutions() -> None:
     if diag is None:
         st.info(
             "💡 아직 탭 3에서 자가진단을 완료하지 않으셨습니다. "
-            "[3. AI 도파민 진단 및 처방] 탭에서 진단을 완료하시면 대학 학생상담센터나 스마트쉼센터에 바로 제출할 수 있는 '초진 상담용 자가진단 요약 시트'가 이곳에 자동 생성됩니다."
+            "[3. AI 도파민 진단 및 처방] 탭에서 진단을 완료하시면 대학 학생상담센터나 스마트쉼센터에 "
+            "바로 제출할 수 있는 '초진 상담용 자가진단 요약 시트'가 이곳에 자동 생성됩니다."
         )
     else:
+        concern_display = (
+            diag["user_concern"].strip()
+            if diag.get("user_concern", "").strip()
+            else "별도 입력 없음"
+        )
         st.markdown(
             f"""
             <div class="report-sheet">
                 <h4 style="margin-top:0; color:#1e3a8a;">📄 초진 상담용 자가진단 요약 시트</h4>
                 <p><strong>작성 일시:</strong> {diag['diagnosed_at']} &nbsp;|&nbsp;
-                   <strong>비교 기준 집단:</strong> {diag['target_group']} (국가통계 위험군 {diag['peer_stats']['과의존위험군_비율']:.1f}%)</p>
+                   <strong>비교 기준 집단:</strong> {diag['target_group']} ({diag['peer_stats']['연도']}년 국가통계 위험군 {diag['peer_stats']['과의존위험군_비율']:.1f}%)</p>
                 <p><strong>일평균 숏폼 시청량:</strong> {diag['watch_hours']:.1f}시간 (연 환산 {diag['annual_hours']:,.0f}시간) &nbsp;|&nbsp;
                    <strong>주 시청 상황:</strong> {', '.join(diag['situations']) if diag['situations'] else '선택 없음'}</p>
+                <p><strong>내담자 호소 고민:</strong> {concern_display}</p>
                 <p><strong>과의존 3대 요인 응답:</strong> 조절실패({diag['q_labels'][0]}) / 현저성({diag['q_labels'][1]}) / 문제적 결과({diag['q_labels'][2]})</p>
                 <p><strong>종합 판정:</strong> {diag['total_score']}점 / 100점 &nbsp;
                    <span class="risk-badge {diag['badge_class']}">{diag['risk_level']}</span></p>
@@ -1516,7 +1640,7 @@ def render_tab_solutions() -> None:
             [
                 {
                     "확장 모델": "1. 대학 비교과 도파민 디톡스 챌린지 시스템",
-                    "구현 방향": "대학 학생상담센터 및 비교과 포털과 연계해 학기 초 신입생 자가진단, 3일~14일 그룹 디톡스 챌린지, 마일리지 부여 운영",
+                    "구현 방향": "대학 학생상담센터 및 비교과 포털과 연계해 학기 초 신입생 자가진단, 3일-14일 그룹 디톡스 챌린지, 마일리지 부여 운영",
                     "기대 효과": "고위험군 대학생 조기 발굴 및 또래 집단 기반의 지속적인 자기조절 습관 형성",
                 },
                 {
@@ -1545,6 +1669,8 @@ def main() -> None:
     # 세션 상태 초기화 (탭 이동 시 데이터 및 진단 결과 유지)
     if "df" not in st.session_state:
         st.session_state.df = pd.DataFrame()
+    if "raw_text" not in st.session_state:
+        st.session_state.raw_text = ""
     if "diagnosis" not in st.session_state:
         st.session_state.diagnosis = None
 
